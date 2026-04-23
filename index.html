@@ -1,0 +1,429 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8" />
+<title>Rent Payment Audit</title>
+<style>
+  :root {
+    --bg: #0f1115;
+    --panel: #171a21;
+    --panel-2: #1e222b;
+    --border: #2a2f3a;
+    --text: #e6e8ec;
+    --muted: #8b93a7;
+    --accent: #5b8cff;
+    --ok: #2ecc71;
+    --warn: #f5a623;
+    --bad: #ff5c5c;
+    --over: #9b59f2;
+  }
+  * { box-sizing: border-box; }
+  body {
+    margin: 0;
+    font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
+    background: var(--bg);
+    color: var(--text);
+    padding: 24px;
+  }
+  h1 { margin: 0 0 4px; font-size: 22px; }
+  .sub { color: var(--muted); margin-bottom: 24px; font-size: 14px; }
+  .card {
+    background: var(--panel);
+    border: 1px solid var(--border);
+    border-radius: 10px;
+    padding: 20px;
+    margin-bottom: 20px;
+  }
+  .row { display: flex; flex-wrap: wrap; gap: 16px; }
+  .field { flex: 1 1 180px; display: flex; flex-direction: column; gap: 6px; }
+  label { font-size: 12px; color: var(--muted); text-transform: uppercase; letter-spacing: .5px; }
+  input, select, button {
+    font: inherit;
+    padding: 9px 12px;
+    border-radius: 8px;
+    border: 1px solid var(--border);
+    background: var(--panel-2);
+    color: var(--text);
+  }
+  input:focus, select:focus { outline: none; border-color: var(--accent); }
+  button {
+    background: var(--accent);
+    border-color: var(--accent);
+    color: white;
+    font-weight: 600;
+    cursor: pointer;
+  }
+  button.secondary {
+    background: transparent;
+    color: var(--text);
+    border-color: var(--border);
+  }
+  button:hover { filter: brightness(1.1); }
+  .summary { display: flex; flex-wrap: wrap; gap: 12px; margin-bottom: 16px; }
+  .stat {
+    background: var(--panel-2);
+    border: 1px solid var(--border);
+    border-radius: 8px;
+    padding: 12px 16px;
+    min-width: 140px;
+  }
+  .stat .n { font-size: 20px; font-weight: 700; }
+  .stat .l { font-size: 11px; color: var(--muted); text-transform: uppercase; letter-spacing: .5px; }
+  table { width: 100%; border-collapse: collapse; font-size: 14px; }
+  th, td { padding: 10px 12px; text-align: left; border-bottom: 1px solid var(--border); vertical-align: top; }
+  th { color: var(--muted); font-weight: 600; font-size: 11px; text-transform: uppercase; letter-spacing: .5px; }
+  tr.paid td.status { color: var(--ok); }
+  tr.missing td.status { color: var(--bad); }
+  tr.partial td.status { color: var(--warn); }
+  tr.over td.status { color: var(--over); }
+  tr.future td { background: rgba(91, 140, 255, 0.04); }
+  tr.future td:first-child { border-left: 2px solid var(--accent); }
+  .badge { display: inline-block; font-size: 10px; font-weight: 700; text-transform: uppercase; letter-spacing: .5px; padding: 2px 6px; border-radius: 4px; margin-left: 6px; vertical-align: middle; }
+  .badge.future { background: rgba(91, 140, 255, 0.15); color: var(--accent); border: 1px solid rgba(91, 140, 255, 0.4); }
+  .dot { display: inline-block; width: 8px; height: 8px; border-radius: 50%; margin-right: 6px; vertical-align: middle; }
+  .dot.paid { background: var(--ok); }
+  .dot.missing { background: var(--bad); }
+  .dot.partial { background: var(--warn); }
+  .dot.over { background: var(--over); }
+  .tx { font-size: 12px; color: var(--muted); margin-top: 4px; }
+  .candidates { margin-top: 8px; font-size: 12px; color: var(--muted); }
+  .candidates span { display: inline-block; background: var(--panel-2); border: 1px solid var(--border); padding: 3px 8px; border-radius: 6px; margin: 2px 4px 2px 0; cursor: pointer; }
+  .candidates span:hover { border-color: var(--accent); color: var(--text); }
+  .hidden { display: none; }
+  .warn-box {
+    border-left: 3px solid var(--warn);
+    background: rgba(245, 166, 35, 0.08);
+    padding: 10px 14px;
+    border-radius: 6px;
+    margin-bottom: 12px;
+    font-size: 13px;
+  }
+</style>
+</head>
+<body>
+  <h1>Rent Payment Audit</h1>
+  <div class="sub">Load a bank CSV, confirm tenancy details, and get a week-by-week audit.</div>
+
+  <div class="card">
+    <div class="row">
+      <div class="field" style="flex: 1 1 100%;">
+        <label for="csv">Bank statement CSV</label>
+        <input type="file" id="csv" accept=".csv,text/csv" />
+      </div>
+    </div>
+    <div id="tenantCandidates" class="candidates hidden"></div>
+  </div>
+
+  <div class="card" id="form">
+    <div class="row">
+      <div class="field">
+        <label for="tenant">Tenant name (matches narration)</label>
+        <input type="text" id="tenant" placeholder="e.g. Ishan" />
+      </div>
+      <div class="field">
+        <label for="moveIn">Move-in date</label>
+        <input type="date" id="moveIn" />
+      </div>
+      <div class="field">
+        <label for="rent">Rent amount ($)</label>
+        <input type="number" id="rent" step="0.01" placeholder="e.g. 850" />
+      </div>
+      <div class="field">
+        <label for="freq">Frequency</label>
+        <select id="freq">
+          <option value="weekly">Weekly</option>
+          <option value="fortnightly" selected>Fortnightly</option>
+          <option value="monthly">Monthly</option>
+        </select>
+      </div>
+      <div class="field" style="flex: 0 0 auto; justify-content: flex-end;">
+        <label>&nbsp;</label>
+        <button id="run">Run audit</button>
+      </div>
+    </div>
+  </div>
+
+  <div id="results"></div>
+
+<script>
+(() => {
+  const $ = (id) => document.getElementById(id);
+  let parsedRows = [];
+
+  // --- CSV parsing (handles quoted fields with commas) ---
+  function parseCSV(text) {
+    const rows = [];
+    let row = [], field = '', inQuotes = false;
+    for (let i = 0; i < text.length; i++) {
+      const c = text[i];
+      if (inQuotes) {
+        if (c === '"') {
+          if (text[i + 1] === '"') { field += '"'; i++; }
+          else { inQuotes = false; }
+        } else field += c;
+      } else {
+        if (c === '"') inQuotes = true;
+        else if (c === ',') { row.push(field); field = ''; }
+        else if (c === '\n') { row.push(field); rows.push(row); row = []; field = ''; }
+        else if (c === '\r') { /* skip */ }
+        else field += c;
+      }
+    }
+    if (field.length || row.length) { row.push(field); rows.push(row); }
+    return rows.filter(r => r.some(v => v !== ''));
+  }
+
+  function parseDMY(s) {
+    const [d, m, y] = s.split('/').map(Number);
+    return new Date(y, m - 1, d);
+  }
+
+  function fmtDate(d) {
+    return d.toLocaleDateString('en-AU', { day: '2-digit', month: 'short', year: 'numeric' });
+  }
+
+  function fmtMoney(n) {
+    return '$' + (Math.round(n * 100) / 100).toLocaleString('en-AU', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+  }
+
+  function addDays(d, n) { const x = new Date(d); x.setDate(x.getDate() + n); return x; }
+  function addMonths(d, n) { const x = new Date(d); x.setMonth(x.getMonth() + n); return x; }
+
+  // Extract likely tenant name candidates from credit transactions
+  function extractCandidates(rows) {
+    const counts = new Map();
+    for (const r of rows) {
+      if (r.credit > 0) {
+        const name = r.narration.replace(/\s+\d{1,2}:\d{2}(AM|PM).*/i, '')
+          .replace(/CREDIT TO ACCOUNT.*/i, '')
+          .replace(/\s+\d{1,2}[A-Za-z]{3}.*/, '')
+          .trim();
+        if (name) counts.set(name, (counts.get(name) || 0) + 1);
+      }
+    }
+    return [...counts.entries()].sort((a, b) => b[1] - a[1]).map(([n]) => n);
+  }
+
+  function loadCSV(file) {
+    const reader = new FileReader();
+    reader.onload = () => {
+      const rows = parseCSV(reader.result);
+      if (!rows.length) return;
+      const header = rows[0].map(h => h.trim());
+      const idx = Object.fromEntries(header.map((h, i) => [h, i]));
+      parsedRows = rows.slice(1).map(r => ({
+        date: parseDMY(r[idx['Transaction Date']]),
+        narration: r[idx['Narration']] || '',
+        debit: parseFloat(r[idx['Debit']]) || 0,
+        credit: parseFloat(r[idx['Credit']]) || 0,
+        balance: parseFloat(r[idx['Balance']]) || 0,
+        type: r[idx['Transaction Type']] || '',
+      })).sort((a, b) => a.date - b.date);
+
+      const cand = extractCandidates(parsedRows);
+      const box = $('tenantCandidates');
+      if (cand.length) {
+        box.innerHTML = 'Detected credit sources (click to use): ' +
+          cand.map(n => `<span data-name="${n.replace(/"/g, '&quot;')}">${n}</span>`).join('');
+        box.classList.remove('hidden');
+        box.querySelectorAll('span').forEach(el => {
+          el.addEventListener('click', () => {
+            $('tenant').value = el.dataset.name.split(/\s+/).slice(0, 2).join(' ');
+          });
+        });
+      }
+    };
+    reader.readAsText(file);
+  }
+
+  function runAudit() {
+    if (!parsedRows.length) { alert('Load a CSV first.'); return; }
+    const tenant = $('tenant').value.trim();
+    const moveIn = $('moveIn').value;
+    const rent = parseFloat($('rent').value);
+    const freq = $('freq').value;
+    if (!tenant || !moveIn || !rent) { alert('Fill tenant, move-in date, and rent.'); return; }
+
+    const start = new Date(moveIn + 'T00:00:00');
+    const lastTxDate = parsedRows[parsedRows.length - 1].date;
+    const end = lastTxDate > new Date() ? lastTxDate : new Date();
+
+    const needle = tenant.toUpperCase();
+    const tenantTx = parsedRows.filter(r =>
+      r.credit > 0 && r.narration.toUpperCase().includes(needle)
+    );
+
+    const today = new Date(); today.setHours(0, 0, 0, 0);
+
+    function nextPeriodEnd(s) {
+      if (freq === 'weekly') return addDays(s, 7);
+      if (freq === 'fortnightly') return addDays(s, 14);
+      return addMonths(s, 1);
+    }
+    function makePeriod(idx, pStart) {
+      const pEnd = nextPeriodEnd(pStart);
+      return {
+        index: idx,
+        start: new Date(pStart),
+        end: addDays(pEnd, -1),
+        expected: rent,
+        allocated: 0,
+        allocations: [],
+        future: pStart > today,
+      };
+    }
+
+    // Build periods from move-in up through today / last tx date.
+    const periods = [];
+    let pStart = new Date(start);
+    while (pStart <= end) {
+      periods.push(makePeriod(periods.length + 1, pStart));
+      pStart = nextPeriodEnd(pStart);
+    }
+
+    // FIFO credit model: each tenant credit fills the earliest unpaid period first.
+    // Leftover carries forward and extends the schedule into future periods.
+    const leftoverPool = [];
+    for (const tx of tenantTx) {
+      let remaining = tx.credit;
+      for (const p of periods) {
+        if (remaining <= 0.005) break;
+        const need = p.expected - p.allocated;
+        if (need <= 0.005) continue;
+        const take = Math.min(remaining, need);
+        p.allocations.push({ date: tx.date, amount: take, narration: tx.narration, full: tx.credit });
+        p.allocated += take;
+        remaining -= take;
+      }
+      if (remaining > 0.005) {
+        leftoverPool.push({ date: tx.date, amount: remaining, narration: tx.narration, full: tx.credit });
+      }
+    }
+
+    // Drain leftover credit into new future periods so coverage is visible ahead.
+    while (leftoverPool.some(i => i.amount > 0.005)) {
+      const prev = periods[periods.length - 1];
+      const nextStart = addDays(prev.end, 1);
+      const p = makePeriod(periods.length + 1, nextStart);
+      while (leftoverPool.length && p.allocated + 0.005 < p.expected) {
+        const item = leftoverPool[0];
+        if (item.amount <= 0.005) { leftoverPool.shift(); continue; }
+        const need = p.expected - p.allocated;
+        const take = Math.min(item.amount, need);
+        p.allocations.push({ date: item.date, amount: take, narration: item.narration, full: item.full });
+        p.allocated += take;
+        item.amount -= take;
+        if (item.amount <= 0.005) leftoverPool.shift();
+      }
+      periods.push(p);
+    }
+
+    const leftover = leftoverPool.reduce((s, i) => s + i.amount, 0);
+    render(periods, tenantTx, { tenant, rent, freq, leftover });
+  }
+
+  function statusFor(p) {
+    const paid = p.allocated;
+    if (paid <= 0.005) return { key: 'missing', label: 'Missing', paid };
+    if (paid + 0.005 >= p.expected) return { key: 'paid', label: 'Paid', paid };
+    return { key: 'partial', label: 'Partial', paid };
+  }
+
+  function render(periods, tenantTx, opts) {
+    const res = $('results');
+    const totals = periods.reduce((acc, p) => {
+      const s = statusFor(p);
+      acc[s.key]++;
+      if (p.future) acc.future++;
+      return acc;
+    }, { paid: 0, missing: 0, partial: 0, future: 0 });
+    const paidAmount = periods.reduce((s, p) => s + p.allocated, 0);
+    const expectedAmount = periods.reduce((s, p) => s + p.expected, 0);
+    const totalReceived = tenantTx.reduce((s, t) => s + t.credit, 0);
+    const variance = totalReceived - expectedAmount;
+
+    let html = '';
+    html += `<div class="card">`;
+    html += `<div class="summary">`;
+    html += stat(periods.length, 'Periods');
+    html += stat(totals.paid, 'Fully paid', 'ok');
+    html += stat(totals.partial, 'Partial', 'warn');
+    html += stat(totals.missing, 'Missing', 'bad');
+    html += stat(totals.future, 'Future', totals.future > 0 ? 'over' : undefined);
+    html += stat(fmtMoney(expectedAmount), 'Scheduled');
+    html += stat(fmtMoney(totalReceived), 'Received');
+    html += stat((variance >= 0 ? '+' : '') + fmtMoney(variance), 'Variance', variance === 0 ? 'ok' : (variance < 0 ? 'bad' : 'over'));
+    html += `</div>`;
+
+    // Coverage statement: last paid-through date
+    let coveredThrough = null;
+    for (const p of periods) {
+      if (statusFor(p).key === 'paid') coveredThrough = p.end;
+      else break;
+    }
+    if (coveredThrough) {
+      const futureSuffix = coveredThrough > new Date()
+        ? ` <span class="badge future">Covers into the future</span>`
+        : '';
+      html += `<div class="warn-box" style="border-left-color: var(--ok); background: rgba(46,204,113,0.08);">
+        <strong>Rent covered up to:</strong> ${fmtDate(coveredThrough)}${futureSuffix}
+      </div>`;
+    } else {
+      html += `<div class="warn-box"><strong>No fully-paid periods yet.</strong></div>`;
+    }
+
+    const freqLabel = opts.freq === 'weekly' ? 'week' : opts.freq === 'fortnightly' ? 'fortnight' : 'month';
+
+    html += `<table><thead><tr>
+      <th>#</th>
+      <th>Period (${freqLabel})</th>
+      <th>Received</th>
+      <th>Status</th>
+      <th>Matched transactions</th>
+    </tr></thead><tbody>`;
+    for (const p of periods) {
+      const s = statusFor(p);
+      const delta = s.paid - p.expected;
+      const deltaBadge = Math.abs(delta) > 0.005
+        ? ` <span class="badge" style="background:rgba(245,166,35,0.15);color:var(--warn);border:1px solid rgba(245,166,35,0.4);">${delta > 0 ? '+' : ''}${fmtMoney(delta)} vs ${fmtMoney(p.expected)}</span>`
+        : '';
+      const txs = p.allocations.map(a => {
+        const portion = Math.abs(a.amount - a.full) > 0.005
+          ? ` <span style="color:var(--muted);">(${fmtMoney(a.amount)} of ${fmtMoney(a.full)})</span>`
+          : '';
+        const timing = a.date < p.start ? ' &middot; <span style="color:var(--over);">advance</span>'
+          : a.date > p.end ? ' &middot; <span style="color:var(--warn);">arrears</span>'
+          : '';
+        return `<div class="tx">${fmtDate(a.date)} &middot; ${fmtMoney(a.full)}${portion}${timing} &middot; ${escapeHtml(a.narration)}</div>`;
+      }).join('') || `<div class="tx">&mdash;</div>`;
+      const futureClass = p.future ? ' future' : '';
+      const futureBadge = p.future ? '<span class="badge future">Future</span>' : '';
+      html += `<tr class="${s.key}${futureClass}">
+        <td>${p.index}</td>
+        <td>${fmtDate(p.start)} &ndash; ${fmtDate(p.end)}${futureBadge}</td>
+        <td>${fmtMoney(s.paid)}${deltaBadge}</td>
+        <td class="status"><span class="dot ${s.key}"></span>${s.label}</td>
+        <td>${txs}</td>
+      </tr>`;
+    }
+    html += `</tbody></table>`;
+    html += `</div>`;
+
+    res.innerHTML = html;
+  }
+
+  function stat(n, l, cls) {
+    const color = cls === 'ok' ? 'var(--ok)' : cls === 'bad' ? 'var(--bad)' : cls === 'warn' ? 'var(--warn)' : cls === 'over' ? 'var(--over)' : 'var(--text)';
+    return `<div class="stat"><div class="n" style="color:${color};">${n}</div><div class="l">${l}</div></div>`;
+  }
+
+  function escapeHtml(s) {
+    return s.replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+  }
+
+  $('csv').addEventListener('change', e => { if (e.target.files[0]) loadCSV(e.target.files[0]); });
+  $('run').addEventListener('click', runAudit);
+})();
+</script>
+</body>
+</html>
