@@ -1,10 +1,13 @@
 // Network-first: always fetch the latest app code when online, fall back to the saved copy offline.
-// Only same-origin app files are cached; CSV data is read locally via FileReader and never fetched.
-const CACHE = 'spend-v1';
+// Only same-origin app files are cached; CSV and PDF statements are read locally via FileReader and never fetched.
+const CACHE = 'spend-v2';
 const ASSETS = [
   'spend.html',
   'index.html',
   'manifest.webmanifest',
+  'statement-pdf.js',
+  'vendor/pdfjs/pdf.min.js',
+  'vendor/pdfjs/pdf.worker.min.js',
   'icons/icon-192.png',
   'icons/icon-512.png',
   'icons/apple-touch-icon.png',

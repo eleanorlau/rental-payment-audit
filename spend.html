@@ -276,6 +276,7 @@
   }
   .file-dot { width: 7px; height: 7px; border-radius: 50%; background: var(--ok); flex-shrink: 0; }
   .file-count { color: var(--muted); }
+  .file-warn { color: var(--warn); }
   .file-remove {
     background: none;
     border: none;
@@ -384,7 +385,7 @@
 </head>
 <body>
   <h1>Spend Categoriser</h1>
-  <div class="sub">Load a bank CSV, pick a month, audit categories with one click.</div>
+  <div class="sub">Load a bank CSV or PDF statement, pick a month, audit categories with one click.</div>
   <div class="nav">
     <a href="index.html">Rent audit</a>
     <a href="spend.html" class="active">Spend categoriser</a>
@@ -393,12 +394,12 @@
   <div class="card">
     <div class="row">
       <div class="field" style="flex: 1 1 260px;">
-        <label for="csv">Add account CSV</label>
-        <input type="file" id="csv" accept=".csv,text/csv" multiple />
+        <label for="csv">Add account CSV or PDF statement</label>
+        <input type="file" id="csv" accept=".csv,text/csv,.pdf,application/pdf" multiple />
       </div>
       <div class="field" style="flex: 0 1 220px;">
         <label for="month">Month</label>
-        <select id="month" disabled><option>Load CSV first</option></select>
+        <select id="month" disabled><option>Load a statement first</option></select>
       </div>
       <div class="toolbar-right">
         <button id="exportRules" class="secondary" title="Download learned rules as JSON backup">Export rules</button>
@@ -419,6 +420,7 @@
 
   <div id="output"></div>
 
+<script src="statement-pdf.js"></script>
 <script>
 (() => {
   const $ = (id) => document.getElementById(id);
@@ -688,20 +690,44 @@
     const newFiles = [...fileList].filter(f => !state.files.some(x => x.name === f.name));
     if (!newFiles.length) return;
     let remaining = newFiles.length;
+    const done = (file, rows, warnings = []) => {
+      state.files.push({ name: file.name, account: file.name.replace(/\.[^.]+$/, ''), rows, warnings });
+      if (--remaining === 0) {
+        rebuildRows();
+        populateMonths();
+        renderFileList();
+        render();
+      }
+    };
     for (const file of newFiles) {
       const reader = new FileReader();
-      reader.onload = () => {
-        const rows = parseOneFile(reader.result, file.name);
-        state.files.push({ name: file.name, account: file.name.replace(/\.[^.]+$/, ''), rows });
-        if (--remaining === 0) {
-          rebuildRows();
-          populateMonths();
-          renderFileList();
-          render();
-        }
-      };
-      reader.readAsText(file);
+      if (isPdf(file)) {
+        reader.onload = async () => {
+          try {
+            const res = await window.parseStatementPdf(reader.result);
+            done(file, pdfRowsToTx(res.rows, file.name), res.warnings);
+          } catch (err) {
+            done(file, [], [`Could not read this PDF${err && err.name === 'PasswordException' ? ' (it is password-protected)' : ''}.`]);
+          }
+        };
+        reader.readAsArrayBuffer(file);
+      } else {
+        reader.onload = () => done(file, parseOneFile(reader.result, file.name));
+        reader.readAsText(file);
+      }
     }
+  }
+
+  function isPdf(file) {
+    return file.type === 'application/pdf' || /\.pdf$/i.test(file.name);
+  }
+
+  // PDF statement rows → the same shape parseOneFile produces for CSVs.
+  function pdfRowsToTx(rows, filename) {
+    const account = filename.replace(/\.[^.]+$/, '');
+    return rows
+      .map(r => ({ date: r.date, narration: r.narration, rawDesc: r.narration, debit: r.debit, credit: r.credit, account }))
+      .filter(r => r.date && !isNaN(r.date) && (r.debit > 0 || r.credit > 0));
   }
 
   function removeFile(name) {
@@ -723,6 +749,7 @@
           <span class="file-dot"></span>
           <span>${escapeHtml(f.account)}</span>
           <span class="file-count">${f.rows.length} txns</span>
+          ${(f.warnings || []).length ? `<span class="file-warn" title="${escapeAttr(f.warnings.join(' '))}">⚠ ${escapeHtml(f.warnings.join(' '))}</span>` : ''}
           <button class="file-remove" data-name="${escapeAttr(f.name)}" title="Remove">×</button>
         </span>
       `).join('')
@@ -735,7 +762,7 @@
   function populateMonths() {
     const sel = $('month');
     if (!state.rows.length) {
-      sel.innerHTML = '<option>Load CSV first</option>';
+      sel.innerHTML = '<option>Load a statement first</option>';
       sel.disabled = true;
       state.monthKey = null;
       return;
