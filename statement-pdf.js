@@ -9,6 +9,10 @@
   const MON = 'jan|feb|mar|apr|may|jun|jul|aug|sep|sept|oct|nov|dec';
   // "13 Mar", "13 Mar 24", "13 March 2024", "13-Mar-2024"
   const TEXT_DATE_RE = new RegExp(`^(\\d{1,2})[ \\-]?(${MON})[a-z]*\\.?(?:[ \\-,]+(\\d{4}|\\d{2}))?\\b`, 'i');
+  // "Mar 12", "March 12, 2024" (Macquarie transaction listings)
+  const MONTH_DAY_RE = new RegExp(`^(${MON})[a-z]*\\.? (\\d{1,2})(?:,? (\\d{4}))?\\b`, 'i');
+  // "Mar 2026" on its own: a month heading that gives the year for the "Mar 12" rows under it.
+  const MONTH_HEADING_RE = new RegExp(`^(${MON})[a-z]* (\\d{4})$`, 'i');
   // "13/03/2024", "13.03.24"
   const NUM_DATE_RE = /^(\d{1,2})[\/.](\d{1,2})[\/.](\d{4}|\d{2})\b/;
   // "1,234.56", "$1,234.56", "-12.00", "(12.00)", "1,234.56 CR"
@@ -120,6 +124,8 @@
   function matchDate(text) {
     let m = TEXT_DATE_RE.exec(text);
     if (m) return { day: Number(m[1]), month: MONTHS[m[2].slice(0, 3).toLowerCase()], year: m[3] ? Number(m[3]) : null, length: m[0].length };
+    m = MONTH_DAY_RE.exec(text);
+    if (m) return { day: Number(m[2]), month: MONTHS[m[1].slice(0, 3).toLowerCase()], year: m[3] ? Number(m[3]) : null, length: m[0].length };
     m = NUM_DATE_RE.exec(text);
     if (m && Number(m[2]) >= 1 && Number(m[2]) <= 12) return { day: Number(m[1]), month: Number(m[2]) - 1, year: Number(m[3]), length: m[0].length };
     return null;
@@ -165,6 +171,7 @@
     let header = null;
     let openingBalance = null;
     let lastDate = null;
+    let headingYear = null;
     let last = null; // last transaction, for multi-line descriptions
 
     for (const lines of pages) {
@@ -182,6 +189,9 @@
         }
         let text = words.map(w => w.str).join(' ').replace(/\s+/g, ' ').trim();
 
+        const heading = !amounts.length && MONTH_HEADING_RE.exec(text);
+        if (heading) { headingYear = Number(heading[2]); last = null; continue; }
+
         if (OPENING_RE.test(text)) {
           if (amounts.length) openingBalance = amounts[amounts.length - 1].value;
           last = null;
@@ -190,18 +200,26 @@
         if (SKIP_RE.test(text)) { last = null; continue; }
 
         // Date: at the start of the line, or in the "Date" column when the header has one.
-        let date = null;
+        let date = null, dateWord = -1;
         const d = matchDate(text);
         if (d) {
           date = d;
           text = text.slice(d.length).trim();
         } else if (header && header.cols.date) {
           const dateCol = header.cols.date;
-          const i = words.findIndex(w => w.right >= dateCol.x - 20 && w.x <= dateCol.right + 20 && matchDate(w.str));
-          if (i >= 0) {
-            date = matchDate(words[i].str);
-            text = words.filter((_, j) => j !== i).map(w => w.str).join(' ').replace(/\s+/g, ' ').trim();
+          dateWord = words.findIndex(w => w.right >= dateCol.x - 20 && w.x <= dateCol.right + 20 && matchDate(w.str));
+          if (dateWord >= 0) {
+            date = matchDate(words[dateWord].str);
+            text = words.filter((_, j) => j !== dateWord).map(w => w.str).join(' ').replace(/\s+/g, ' ').trim();
           }
+        }
+        if (date && date.year === null && headingYear) date = { ...date, year: headingYear };
+        // With a "Description" column, keep only its text (drops e.g. Macquarie's "Transaction" type column).
+        const descCol = header && header.cols.desc;
+        if (descCol) {
+          text = words
+            .filter((w, j) => j !== dateWord && w.right > descCol.x - 3 && !(d && w.x < descCol.x - 3))
+            .map(w => w.str).join(' ').replace(/\s+/g, ' ').trim();
         }
 
         if (!amounts.length) {
