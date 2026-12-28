@@ -570,22 +570,40 @@
     return `${r.account}|${r.date.toISOString().slice(0, 10)}|${r.narration}|${r.debit.toFixed(2)}`;
   }
 
+  // How the bank says a card or transfer happened ("Purchase at", "To") and payment-processor
+  // tags ("SQ *", "ZLR*"): stripped so the merchant name is what's left.
+  const MERCHANT_CHANNEL_RE = /^(ONLINE PURCHASE (FROM|AT)|EFTPOS PURCHASE( AT| FROM)?|PURCHASE (AT|FROM)|RECURRING PAYMENT TO|DIRECT DEBIT( TO| FROM)?|PAYMENT (TO|FROM)|REFUND FROM|TRANSFER (TO|FROM)|DEPOSIT FROM|BPAY( TO)?|TO|FROM)\s+/;
+  const MERCHANT_PROCESSOR_RE = /^((SQ|SP|ZLR|LSP|PAYPAL|PP|SMP|SUMUP|TST)\s*\*\s*|LS\s+)/;
+
+  // A short, stable name for who a transaction is with, e.g. "Purchase at WOOLWORTHS 1001 SYDNEY NS"
+  // and "Purchase at WOOLWORTHS 2002 PARRAMATTA NS" both give "WOOLWORTHS". Learned rules are saved under it.
   function merchantKey(narration) {
-    let s = narration.toUpperCase()
+    let s = narration.toUpperCase().trim();
+    s = s.replace(MERCHANT_CHANNEL_RE, '').replace(MERCHANT_PROCESSOR_RE, '');
+    s = s.replace(/([A-Z])(\d{4,})/g, '$1 $2');                    // "QANTAS0812345678901" → "QANTAS 0812345678901"
+    s = s
+      .replace(/\s+-\s.*$/, '')                                  // "To J SMITH - Dinner": drop the memo
       .replace(/\s+\d{1,2}:\d{2}(AM|PM)?.*/i, '')              // strip times
       .replace(/\s+\d{1,2}\s*[A-Z]{3}\s*\d{0,4}.*/i, '')       // strip "12 MAR 2024"-ish tails
       .replace(/\s+VALUE DATE.*/i, '')
       .replace(/\s+CARD\s*\d+.*/i, '')                          // "CARD 1234..."
-      .replace(/\s+REF[:#].*/i, '')
-      .replace(/\s+\d{6,}.*/, '')                               // long numeric codes
-      .replace(/\s+(SYDNEY|MELBOURNE|BRISBANE|PERTH|ADELAIDE|HOBART|DARWIN|CANBERRA|AUS|AUST|AUSTRALIA|NSW|VIC|QLD|WA|SA|TAS|ACT|NT|US|USA|UK|GB|NZ|JP|SG|HK)\b.*/i, '')
+      .replace(/\s+REF\b.*/i, '')
+      .replace(/\s+\d{2,}(\s.*)?$/, '')                          // store numbers and everything after ("COLES 0123 NORTH RYDE")
+      .replace(/\s+(SYDNEY|MELBOURNE|BRISBANE|PERTH|ADELAIDE|HOBART|DARWIN|CANBERRA|AUS|AUST|AUSTRALIA|AU|NSW|VIC|QLD|WA|SA|TAS|ACT|NT|US|USA|UK|GB|NZ|JP|SG|HK)\b.*/i, '')
       .replace(/[^A-Z0-9&'\- ]/g, ' ')
       .replace(/\s+/g, ' ')
       .trim();
-    // Take up to 3 leading word tokens — enough to be specific, generic enough
-    // to match repeats with different store IDs.
-    const parts = s.split(' ').filter(Boolean).slice(0, 3);
-    return parts.join(' ');
+    // Drop reference codes ("XX1234", "1A2B-3C4D") but keep names like "7-ELEVEN".
+    const parts = s.split(' ').filter(t => t && /[A-Z]/.test(t) && !/\d.*\d/.test(t));
+    // Two words (not counting a leading "THE") are specific enough to tell merchants apart
+    // while still matching branches: "GONG CHA MARTIN PLACE" and "GONG CHA TOWN HALL".
+    const take = parts[0] === 'THE' ? 3 : 2;
+    return parts.slice(0, take).join(' ');
+  }
+
+  // The key a learned rule is saved under: the merchant, or the full description if no name is left.
+  function ruleKey(r) {
+    return merchantKey(r.rawDesc || r.narration) || r.narration;
   }
 
   // ---------- Categorisation pipeline ----------
@@ -644,16 +662,11 @@
     const r = state.rows.filter(x => x.credit > 0).find(x => incomeTxKey(x) === tk);
     if (!r) return;
     if (applyAll) {
-      incomeMerchantRules[r.narration] = cat;
-      saveJSON(LS_INCOME_RULES, incomeMerchantRules);
-      for (const x of state.rows.filter(y => y.credit > 0)) {
-        if (x.narration === r.narration) delete incomeTxOverrides[incomeTxKey(x)];
-      }
-      saveJSON(LS_INCOME_OVR, incomeTxOverrides);
+      saveMerchantRule(r, cat, true);
     } else {
       incomeTxOverrides[tk] = cat;
       saveJSON(LS_INCOME_OVR, incomeTxOverrides);
-      maybePromoteToRule(r.narration, cat, true);
+      maybePromoteToRule(r, cat, true);
     }
     render();
   }
@@ -1016,7 +1029,10 @@
   }
 
   // ---------- Popover ----------
+  let popoverOutsideClick = null;
   function closePopover() {
+    // Drop the previous popover's outside-click listener too, or it closes the next popover.
+    if (popoverOutsideClick) { document.removeEventListener('click', popoverOutsideClick); popoverOutsideClick = null; }
     document.querySelectorAll('.cat-popover, .cat-backdrop').forEach(p => p.remove());
   }
 
@@ -1030,8 +1046,8 @@
       : state.rows.find(x => txKey(x) === tk);
     if (!r) return;
     const pool = isIncome ? state.rows.filter(x => x.credit > 0) : state.rows.filter(x => x.debit > 0);
-    const matchingCount = pool.filter(x => x.narration === r.narration).length;
-    const bulkOk = matchingCount > 1;
+    const merchant = ruleKey(r);
+    const matchingCount = pool.filter(x => ruleKey(x) === merchant).length;
 
     const spendOffsetCats = isIncome
       ? CATEGORIES.filter(c => c.id !== 'ignore' && c.id !== 'uncategorized')
@@ -1064,9 +1080,9 @@
         `).join('')}
       </div>
       <div class="scope">
-        ${bulkOk
-          ? `<label><input type="checkbox" id="applyAll" checked> Apply to all <strong>${matchingCount}</strong> &ldquo;${escapeHtml(r.narration.slice(0, 40))}&rdquo; transactions &amp; remember</label>`
-          : `<span style="color:var(--muted);font-size:11px;">Only 1 transaction with this exact description.</span>`
+        ${matchingCount > 1
+          ? `<label><input type="checkbox" id="applyAll" checked> Apply to all <strong>${matchingCount}</strong> &ldquo;${escapeHtml(merchant.slice(0, 40))}&rdquo; transactions &amp; remember</label>`
+          : `<label><input type="checkbox" id="applyAll"> Remember for future &ldquo;${escapeHtml(merchant.slice(0, 40))}&rdquo; transactions</label>`
         }
       </div>
     `;
@@ -1080,7 +1096,7 @@
         e.stopPropagation();
         const cat = b.dataset.cat;
         const applyAllEl = pop.querySelector('#applyAll');
-        const applyAll = bulkOk && applyAllEl && applyAllEl.checked;
+        const applyAll = !!(applyAllEl && applyAllEl.checked);
         if (isIncome) applyIncomeCategory(tk, cat, applyAll);
         else applyCategory(tk, cat, applyAll);
         closePopover();
@@ -1089,46 +1105,49 @@
 
     // Close on outside click
     setTimeout(() => {
-      const onDoc = (ev) => {
-        if (!pop.contains(ev.target)) {
-          closePopover();
-          document.removeEventListener('click', onDoc);
-        }
-      };
-      document.addEventListener('click', onDoc);
+      if (!pop.isConnected) return;
+      popoverOutsideClick = (ev) => { if (!pop.contains(ev.target)) closePopover(); };
+      document.addEventListener('click', popoverOutsideClick);
     }, 0);
   }
 
-  function maybePromoteToRule(narration, cat, isIncome) {
+  // Remembers cat for every transaction with r's merchant. Rules from older versions were saved
+  // under the full description and are checked first, so those for this merchant are dropped.
+  function saveMerchantRule(r, cat, isIncome) {
     const overrides = isIncome ? incomeTxOverrides : txOverrides;
     const rules     = isIncome ? incomeMerchantRules : merchantRules;
-    const lsRules   = isIncome ? LS_INCOME_RULES : LS_RULES;
-    const lsOvr     = isIncome ? LS_INCOME_OVR : LS_OVERRIDES;
-    const pool      = state.rows.filter(r => isIncome ? r.credit > 0 : r.debit > 0);
+    const pool      = state.rows.filter(x => isIncome ? x.credit > 0 : x.debit > 0);
     const kFn       = isIncome ? incomeTxKey : txKey;
-    const matching  = pool.filter(r => r.narration === narration && overrides[kFn(r)] === cat);
-    if (matching.length >= 2) {
-      rules[narration] = cat;
-      saveJSON(lsRules, rules);
-      for (const r of matching) delete overrides[kFn(r)];
-      saveJSON(lsOvr, overrides);
+    const key       = ruleKey(r);
+    for (const x of pool) {
+      if (ruleKey(x) !== key) continue;
+      if (x.narration !== key) delete rules[x.narration];
+      delete overrides[kFn(x)];
     }
+    rules[key] = cat;
+    saveJSON(isIncome ? LS_INCOME_RULES : LS_RULES, rules);
+    saveJSON(isIncome ? LS_INCOME_OVR : LS_OVERRIDES, overrides);
+  }
+
+  // Two one-off picks of the same category for the same merchant become a rule.
+  function maybePromoteToRule(r, cat, isIncome) {
+    const overrides = isIncome ? incomeTxOverrides : txOverrides;
+    const pool      = state.rows.filter(x => isIncome ? x.credit > 0 : x.debit > 0);
+    const kFn       = isIncome ? incomeTxKey : txKey;
+    const key       = ruleKey(r);
+    const matching  = pool.filter(x => ruleKey(x) === key && overrides[kFn(x)] === cat);
+    if (matching.length >= 2) saveMerchantRule(r, cat, isIncome);
   }
 
   function applyCategory(tk, cat, applyAll) {
     const r = state.rows.find(x => txKey(x) === tk);
     if (!r) return;
     if (applyAll) {
-      merchantRules[r.narration] = cat;
-      saveJSON(LS_RULES, merchantRules);
-      for (const x of state.rows) {
-        if (x.debit > 0 && x.narration === r.narration) delete txOverrides[txKey(x)];
-      }
-      saveJSON(LS_OVERRIDES, txOverrides);
+      saveMerchantRule(r, cat, false);
     } else {
       txOverrides[tk] = cat;
       saveJSON(LS_OVERRIDES, txOverrides);
-      maybePromoteToRule(r.narration, cat, false);
+      maybePromoteToRule(r, cat, false);
     }
     render();
   }
@@ -1151,7 +1170,7 @@
       txOverrides[state.focusedTxKey] = cat;
       saveJSON(LS_OVERRIDES, txOverrides);
     }
-    if (r) maybePromoteToRule(r.narration, cat, isIncome);
+    if (r) maybePromoteToRule(r, cat, isIncome);
     render();
   });
 
